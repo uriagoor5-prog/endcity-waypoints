@@ -28,14 +28,16 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  * /endcities seed <seed>                 remember the world seed (auto-detected in singleplayer)
- * /endcities scan [radius] [max]         End Cities that have an End Ship (elytra) -> Xaero waypoints
- * /endcities scanall [radius] [max]      every End City
+ * /endcities scan [radius] [show]        End Cities with an End Ship (elytra); map shows only the nearest [show] (default 50)
+ * /endcities scanall [radius] [show]     every End City
+ * /endcities show <n>                    change how many are on the map
  * /endcities visited                     how many you've been to; /endcities resetvisited starts over
  * /endcities clear                       remove the waypoints this mod added
  */
 public class EndCityWaypointsClient implements ClientModInitializer {
     private static final int DEFAULT_RADIUS = 50_000;
-    private static final int DEFAULT_MAX = 5_000;
+    private static final int DEFAULT_SHOW = 50;      // waypoints on the map at once
+    private static final int KEEP_MAX = 20_000;     // spots remembered in the background
     private static final int WAYPOINT_Y = 75;
     private static final int WAYPOINT_COLOR = 5; // Xaero colour index: purple
 
@@ -57,13 +59,13 @@ public class EndCityWaypointsClient implements ClientModInitializer {
         if (fresh.isEmpty()) return;
 
         String label = VisitedTracker.label();
-        List<EndCityFinder.City> all = VisitedTracker.cities();
-        Set<Long> visited = VisitedTracker.visitedCopy();
-        String err = XaeroLive.add(all, WAYPOINT_Y, WAYPOINT_COLOR, label, visited);
+        List<EndCityFinder.City> visible = VisitedTracker.nearestUnvisited(mc.player.getX(), mc.player.getZ());
+        Set<Long> none = Set.of();
+        String err = XaeroLive.add(visible, WAYPOINT_Y, WAYPOINT_COLOR, label, none);
         if (err != null) {
             try {
                 XaeroWaypointWriter.write(XaeroWaypointWriter.fileFor(FabricLoader.getInstance().getGameDir(), container),
-                        all, WAYPOINT_Y, WAYPOINT_COLOR, label, visited);
+                        visible, WAYPOINT_Y, WAYPOINT_COLOR, label, none);
             } catch (Exception ignored) {
             }
         }
@@ -85,36 +87,51 @@ public class EndCityWaypointsClient implements ClientModInitializer {
                         })));
 
         root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("scan")
-                .executes(ctx -> scan(ctx.getSource(), DEFAULT_RADIUS, DEFAULT_MAX, true))
+                .executes(ctx -> scan(ctx.getSource(), DEFAULT_RADIUS, DEFAULT_SHOW, true))
                 .then(RequiredArgumentBuilder.<FabricClientCommandSource, Integer>argument("radius", IntegerArgumentType.integer(100, 200_000))
-                        .executes(ctx -> scan(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "radius"), DEFAULT_MAX, true))
-                        .then(RequiredArgumentBuilder.<FabricClientCommandSource, Integer>argument("max", IntegerArgumentType.integer(1, 100_000))
+                        .executes(ctx -> scan(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "radius"), DEFAULT_SHOW, true))
+                        .then(RequiredArgumentBuilder.<FabricClientCommandSource, Integer>argument("show", IntegerArgumentType.integer(1, 2_000))
                                 .executes(ctx -> scan(ctx.getSource(),
                                         IntegerArgumentType.getInteger(ctx, "radius"),
-                                        IntegerArgumentType.getInteger(ctx, "max"), true)))));
+                                        IntegerArgumentType.getInteger(ctx, "show"), true)))));
 
         // same thing but every End City, with or without a ship
         root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("scanall")
-                .executes(ctx -> scan(ctx.getSource(), DEFAULT_RADIUS, DEFAULT_MAX, false))
+                .executes(ctx -> scan(ctx.getSource(), DEFAULT_RADIUS, DEFAULT_SHOW, false))
                 .then(RequiredArgumentBuilder.<FabricClientCommandSource, Integer>argument("radius", IntegerArgumentType.integer(100, 200_000))
-                        .executes(ctx -> scan(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "radius"), DEFAULT_MAX, false))
-                        .then(RequiredArgumentBuilder.<FabricClientCommandSource, Integer>argument("max", IntegerArgumentType.integer(1, 100_000))
+                        .executes(ctx -> scan(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "radius"), DEFAULT_SHOW, false))
+                        .then(RequiredArgumentBuilder.<FabricClientCommandSource, Integer>argument("show", IntegerArgumentType.integer(1, 2_000))
                                 .executes(ctx -> scan(ctx.getSource(),
                                         IntegerArgumentType.getInteger(ctx, "radius"),
-                                        IntegerArgumentType.getInteger(ctx, "max"), false)))));
+                                        IntegerArgumentType.getInteger(ctx, "show"), false)))));
 
         root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("visited")
                 .executes(ctx -> {
                     VisitedTracker.ensureLoaded(container());
                     msg(ctx.getSource(), "Visited " + VisitedTracker.visitedCount() + " of " + VisitedTracker.total()
-                            + " " + VisitedTracker.label() + " spots (visited ones are green on the map).");
+                            + " " + VisitedTracker.label() + " spots (visited ones are removed from the map).");
                     return 1;
                 }));
+
+        root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("show")
+                .then(RequiredArgumentBuilder.<FabricClientCommandSource, Integer>argument("count", IntegerArgumentType.integer(1, 2_000))
+                        .executes(ctx -> {
+                            Minecraft mc = Minecraft.getInstance();
+                            VisitedTracker.ensureLoaded(container());
+                            VisitedTracker.setShow(container(), IntegerArgumentType.getInteger(ctx, "count"));
+                            if (mc.player != null) {
+                                String err = XaeroLive.add(VisitedTracker.nearestUnvisited(mc.player.getX(), mc.player.getZ()),
+                                        WAYPOINT_Y, WAYPOINT_COLOR, VisitedTracker.label(), Set.of());
+                                msg(ctx.getSource(), err == null ? "Map now shows the nearest " + VisitedTracker.show() + " not-yet-visited spots."
+                                        : "Saved, but couldn't update Xaero live: " + err);
+                            }
+                            return 1;
+                        })));
 
         root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("resetvisited")
                 .executes(ctx -> {
                     VisitedTracker.reset(container());
-                    msg(ctx.getSource(), "Visited list cleared. Run /endcities scan again to recolour the waypoints.");
+                    msg(ctx.getSource(), "Visited list cleared. Run /endcities show <n> to bring them back on the map.");
                     return 1;
                 }));
 
@@ -153,16 +170,17 @@ public class EndCityWaypointsClient implements ClientModInitializer {
         CompletableFuture.runAsync(() -> {
             try {
                 List<EndCityFinder.City> all = new EndCityFinder(seed).find(px, pz, radius, shipOnly);
-                List<EndCityFinder.City> use = all.size() > max ? all.subList(0, max) : all;
+                List<EndCityFinder.City> keep = all.size() > KEEP_MAX ? all.subList(0, KEEP_MAX) : all;
                 String label = shipOnly ? "Elytra Ship" : "End City";
-                final List<EndCityFinder.City> toAdd = use;
+                final List<EndCityFinder.City>[] shown = new List[1];
                 final String[] liveResult = new String[1];
                 // Xaero's data must be touched on the game thread; wait for it here
                 CompletableFuture<Void> done = new CompletableFuture<>();
                 mc.execute(() -> {
                     try {
-                        VisitedTracker.setScan(container, label, toAdd);
-                        liveResult[0] = XaeroLive.add(toAdd, WAYPOINT_Y, WAYPOINT_COLOR, label, VisitedTracker.visitedCopy());
+                        VisitedTracker.setScan(container, label, keep, max);
+                        shown[0] = VisitedTracker.nearestUnvisited(px, pz);
+                        liveResult[0] = XaeroLive.add(shown[0], WAYPOINT_Y, WAYPOINT_COLOR, label, Set.of());
                     } finally {
                         done.complete(null);
                     }
@@ -170,14 +188,14 @@ public class EndCityWaypointsClient implements ClientModInitializer {
                 done.join();
                 boolean live = liveResult[0] == null;
                 if (!live) {
-                    XaeroWaypointWriter.write(file, use, WAYPOINT_Y, WAYPOINT_COLOR, label, VisitedTracker.visitedCopy()); // fallback: file
+                    XaeroWaypointWriter.write(file, shown[0], WAYPOINT_Y, WAYPOINT_COLOR, label, Set.of()); // fallback: file
                 }
 
                 StringBuilder sb = new StringBuilder();
-                sb.append("Found ").append(all.size()).append(shipOnly ? " End Cities with an End Ship (elytra), wrote " : " End Cities, wrote ").append(use.size())
+                sb.append("Found ").append(all.size()).append(shipOnly ? " End Cities with an End Ship (elytra), showing the nearest " : " End Cities, showing the nearest ").append(shown[0].size())
                         .append(" waypoints (set \"").append(XaeroWaypointWriter.SET_NAME).append("\", End dimension).\n");
-                for (int i = 0; i < Math.min(5, use.size()); i++) {
-                    EndCityFinder.City c = use.get(i);
+                for (int i = 0; i < Math.min(5, shown[0].size()); i++) {
+                    EndCityFinder.City c = shown[0].get(i);
                     sb.append("  nearest #").append(i + 1).append(": ").append(c.x()).append(", ").append(c.z())
                             .append("  (").append((int) c.distance()).append(" blocks)\n");
                 }

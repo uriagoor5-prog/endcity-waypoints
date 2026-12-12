@@ -15,6 +15,7 @@ public final class VisitedTracker {
     private static List<EndCityFinder.City> cities = new ArrayList<>();
     private static Set<Long> visited = new HashSet<>();
     private static String label = "Elytra Ship";
+    private static int show = 50;
     private static String loadedFor = null;
 
     private VisitedTracker() {}
@@ -30,11 +31,16 @@ public final class VisitedTracker {
         cities = new ArrayList<>();
         visited = new HashSet<>();
         label = "Elytra Ship";
+        show = 50;
         try {
             Path f = file(container);
             if (!Files.exists(f)) return;
             List<String> lines = Files.readAllLines(f, StandardCharsets.UTF_8);
-            if (!lines.isEmpty()) label = lines.get(0);
+            if (!lines.isEmpty()) {
+                String[] h = lines.get(0).split("\t");
+                label = h[0];
+                if (h.length > 1) show = Integer.parseInt(h[1]);
+            }
             for (int i = 1; i < lines.size(); i++) {
                 String[] p = lines.get(i).trim().split(" ");
                 if (p.length < 3) continue;
@@ -48,7 +54,7 @@ public final class VisitedTracker {
     }
 
     /** Called after a scan: replaces the list but keeps "visited" for spots that are still in it. */
-    public static synchronized void setScan(String container, String newLabel, List<EndCityFinder.City> found) {
+    public static synchronized void setScan(String container, String newLabel, List<EndCityFinder.City> found, int newShow) {
         ensureLoaded(container);
         Set<Long> keep = new HashSet<>();
         for (EndCityFinder.City c : found) {
@@ -58,6 +64,7 @@ public final class VisitedTracker {
         cities = new ArrayList<>(found);
         visited = keep;
         label = newLabel;
+        show = newShow;
         save(container);
     }
 
@@ -85,6 +92,27 @@ public final class VisitedTracker {
         save(container);
     }
 
+    public static synchronized void setShow(String container, int n) {
+        ensureLoaded(container);
+        show = n;
+        save(container);
+    }
+
+    public static synchronized int show() { return show; }
+
+    /** The spots to put on the map: the nearest not-yet-visited ones to (px, pz). */
+    public static synchronized List<EndCityFinder.City> nearestUnvisited(double px, double pz) {
+        List<EndCityFinder.City> out = new ArrayList<>();
+        for (EndCityFinder.City c : cities) {
+            if (!visited.contains(XaeroLive.key(c.x(), c.z()))) {
+                double dx = c.x() - px, dz = c.z() - pz;
+                out.add(new EndCityFinder.City(c.x(), c.z(), Math.sqrt(dx * dx + dz * dz)));
+            }
+        }
+        out.sort((a, b) -> Double.compare(a.distance(), b.distance()));
+        return out.size() > show ? new ArrayList<>(out.subList(0, show)) : out;
+    }
+
     public static synchronized List<EndCityFinder.City> cities() { return new ArrayList<>(cities); }
     public static synchronized Set<Long> visitedCopy() { return new HashSet<>(visited); }
     public static synchronized String label() { return label; }
@@ -94,7 +122,7 @@ public final class VisitedTracker {
     private static void save(String container) {
         try {
             List<String> out = new ArrayList<>();
-            out.add(label);
+            out.add(label + "\t" + show);
             for (EndCityFinder.City c : cities) {
                 out.add(c.x() + " " + c.z() + " " + (visited.contains(XaeroLive.key(c.x(), c.z())) ? "1" : "0"));
             }
