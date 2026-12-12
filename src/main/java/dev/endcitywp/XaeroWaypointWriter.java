@@ -24,7 +24,7 @@ public final class XaeroWaypointWriter {
         return gameDir.resolve("XaeroWaypoints").resolve(container).resolve("dim%1").resolve("mw$default_1.txt");
     }
 
-    public static void write(Path file, List<EndCityFinder.City> cities, int y, int color) throws IOException {
+    public static void write(Path file, List<EndCityFinder.City> cities, int y, int color, String label) throws IOException {
         Files.createDirectories(file.getParent());
         List<String> existing = Files.exists(file) ? Files.readAllLines(file, StandardCharsets.UTF_8) : new ArrayList<>();
 
@@ -53,7 +53,7 @@ public final class XaeroWaypointWriter {
 
         int n = 1;
         for (EndCityFinder.City c : cities) {
-            out.add("waypoint:End City " + n++ + ":E:" + c.x() + ":" + y + ":" + c.z() + ":" + color
+            out.add("waypoint:" + label + " " + n++ + ":" + label.charAt(0) + ":" + c.x() + ":" + y + ":" + c.z() + ":" + color
                     + ":false:0:" + SET_NAME + ":false:0:0:false");
         }
         Files.write(file, out, StandardCharsets.UTF_8);

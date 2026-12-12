@@ -25,7 +25,8 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  * /endcities seed <seed>                 remember the world seed (auto-detected in singleplayer)
- * /endcities scan [radius] [max]         find End Cities around you and write Xaero waypoints
+ * /endcities scan [radius] [max]         End Cities that have an End Ship (elytra) -> Xaero waypoints
+ * /endcities scanall [radius] [max]      every End City
  * /endcities clear                       remove the waypoints this mod added
  */
 public class EndCityWaypointsClient implements ClientModInitializer {
@@ -52,13 +53,23 @@ public class EndCityWaypointsClient implements ClientModInitializer {
                         })));
 
         root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("scan")
-                .executes(ctx -> scan(ctx.getSource(), DEFAULT_RADIUS, DEFAULT_MAX))
+                .executes(ctx -> scan(ctx.getSource(), DEFAULT_RADIUS, DEFAULT_MAX, true))
                 .then(RequiredArgumentBuilder.<FabricClientCommandSource, Integer>argument("radius", IntegerArgumentType.integer(100, 200_000))
-                        .executes(ctx -> scan(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "radius"), DEFAULT_MAX))
+                        .executes(ctx -> scan(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "radius"), DEFAULT_MAX, true))
                         .then(RequiredArgumentBuilder.<FabricClientCommandSource, Integer>argument("max", IntegerArgumentType.integer(1, 100_000))
                                 .executes(ctx -> scan(ctx.getSource(),
                                         IntegerArgumentType.getInteger(ctx, "radius"),
-                                        IntegerArgumentType.getInteger(ctx, "max"))))));
+                                        IntegerArgumentType.getInteger(ctx, "max"), true)))));
+
+        // same thing but every End City, with or without a ship
+        root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("scanall")
+                .executes(ctx -> scan(ctx.getSource(), DEFAULT_RADIUS, DEFAULT_MAX, false))
+                .then(RequiredArgumentBuilder.<FabricClientCommandSource, Integer>argument("radius", IntegerArgumentType.integer(100, 200_000))
+                        .executes(ctx -> scan(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "radius"), DEFAULT_MAX, false))
+                        .then(RequiredArgumentBuilder.<FabricClientCommandSource, Integer>argument("max", IntegerArgumentType.integer(1, 100_000))
+                                .executes(ctx -> scan(ctx.getSource(),
+                                        IntegerArgumentType.getInteger(ctx, "radius"),
+                                        IntegerArgumentType.getInteger(ctx, "max"), false)))));
 
         root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("clear")
                 .executes(ctx -> {
@@ -75,7 +86,7 @@ public class EndCityWaypointsClient implements ClientModInitializer {
         d.register(root);
     }
 
-    private int scan(FabricClientCommandSource src, int radius, int max) {
+    private int scan(FabricClientCommandSource src, int radius, int max, boolean shipOnly) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) return 0;
 
@@ -92,12 +103,12 @@ public class EndCityWaypointsClient implements ClientModInitializer {
         msg(src, "Scanning " + radius + " blocks around you (seed " + seed + ")...");
         CompletableFuture.runAsync(() -> {
             try {
-                List<EndCityFinder.City> all = new EndCityFinder(seed).find(px, pz, radius);
+                List<EndCityFinder.City> all = new EndCityFinder(seed).find(px, pz, radius, shipOnly);
                 List<EndCityFinder.City> use = all.size() > max ? all.subList(0, max) : all;
-                XaeroWaypointWriter.write(file, use, WAYPOINT_Y, WAYPOINT_COLOR);
+                XaeroWaypointWriter.write(file, use, WAYPOINT_Y, WAYPOINT_COLOR, shipOnly ? "Elytra Ship" : "End City");
 
                 StringBuilder sb = new StringBuilder();
-                sb.append("Found ").append(all.size()).append(" End Cities, wrote ").append(use.size())
+                sb.append("Found ").append(all.size()).append(shipOnly ? " End Cities with an End Ship (elytra), wrote " : " End Cities, wrote ").append(use.size())
                         .append(" waypoints (set \"").append(XaeroWaypointWriter.SET_NAME).append("\", End dimension).\n");
                 for (int i = 0; i < Math.min(5, use.size()); i++) {
                     EndCityFinder.City c = use.get(i);

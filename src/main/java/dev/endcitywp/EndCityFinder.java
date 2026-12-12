@@ -87,7 +87,7 @@ public final class EndCityFinder {
     }
 
     /** All likely End Cities within {@code radius} blocks of (centerX, centerZ), nearest first. */
-    public List<City> find(double centerX, double centerZ, int radius) {
+    public List<City> find(double centerX, double centerZ, int radius, boolean shipOnly) {
         int minChunkX = (int) Math.floor((centerX - radius) / 16.0);
         int maxChunkX = (int) Math.floor((centerX + radius) / 16.0);
         int minChunkZ = (int) Math.floor((centerZ - radius) / 16.0);
@@ -109,7 +109,14 @@ public final class EndCityFinder {
                 double dz = bz - centerZ;
                 double d2 = dx * dx + dz * dz;
                 if (d2 > r2) continue;
-                if (isCityBiome(c[0], c[1])) {
+                if (!isCityBiome(c[0], c[1])) continue;
+                if (shipOnly) {
+                    int[] ship = ShipFinder.shipPosition(seed, c[0], c[1]);
+                    if (ship == null) continue; // this city has no End Ship (no elytra)
+                    double sx = ship[0] - centerX;
+                    double sz = ship[1] - centerZ;
+                    out.add(new City(ship[0], ship[1], Math.sqrt(sx * sx + sz * sz)));
+                } else {
                     out.add(new City(bx, bz, Math.sqrt(d2)));
                 }
             }
