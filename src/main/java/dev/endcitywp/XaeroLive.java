@@ -8,6 +8,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Adds waypoints to Xaero's Minimap while the game is running (no rejoin needed).
@@ -65,7 +66,13 @@ public final class XaeroLive {
     }
 
     /** @return null on success, otherwise a reason why live add isn't possible. */
-    public static String add(List<EndCityFinder.City> cities, int y, int colorIndex, String label) {
+    public static final int VISITED_COLOR = 10; // Xaero colour index: green
+
+    public static long key(int x, int z) {
+        return ((long) x << 32) ^ (z & 0xffffffffL);
+    }
+
+    public static String add(List<EndCityFinder.City> cities, int y, int colorIndex, String label, Set<Long> visited) {
         try {
             Object session = session();
             if (session == null) return "Xaero's Minimap session not active";
@@ -83,6 +90,7 @@ public final class XaeroLive {
             Class<?> colorCls = Class.forName("xaero.hud.minimap.waypoint.WaypointColor");
             Class<?> purposeCls = Class.forName("xaero.hud.minimap.waypoint.WaypointPurpose");
             Object color = colorCls.getMethod("fromIndex", int.class).invoke(null, colorIndex);
+            Object visitedColor = colorCls.getMethod("fromIndex", int.class).invoke(null, VISITED_COLOR);
             Object purpose = purposeCls.getField("NORMAL").get(null);
             Constructor<?> ctor = wpCls.getConstructor(int.class, int.class, int.class, String.class, String.class,
                     colorCls, purposeCls, boolean.class, boolean.class);
@@ -90,7 +98,9 @@ public final class XaeroLive {
             String initials = String.valueOf(label.charAt(0));
             int n = 1;
             for (EndCityFinder.City c : cities) {
-                Object wp = ctor.newInstance(c.x(), y, c.z(), label + " " + n++, initials, color, purpose, false, true);
+                boolean v = visited.contains(key(c.x(), c.z()));
+                Object wp = ctor.newInstance(c.x(), y, c.z(), (v ? "Visited " : "") + label + " " + n++,
+                        v ? "V" : initials, v ? visitedColor : color, purpose, false, true);
                 call(waypointSet, "add", wp);
             }
             try {

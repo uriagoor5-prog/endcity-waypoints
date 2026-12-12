@@ -6,6 +6,7 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.loader.api.FabricLoader;
@@ -13,6 +14,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelResource;
 
 import java.io.InputStream;
@@ -20,6 +22,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 
@@ -27,6 +30,7 @@ import java.util.concurrent.CompletableFuture;
  * /endcities seed <seed>                 remember the world seed (auto-detected in singleplayer)
  * /endcities scan [radius] [max]         End Cities that have an End Ship (elytra) -> Xaero waypoints
  * /endcities scanall [radius] [max]      every End City
+ * /endcities visited                     how many you've been to; /endcities resetvisited starts over
  * /endcities clear                       remove the waypoints this mod added
  */
 public class EndCityWaypointsClient implements ClientModInitializer {
@@ -38,6 +42,34 @@ public class EndCityWaypointsClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> register(dispatcher));
+        ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
+    }
+
+    private int tickCounter = 0;
+
+    /** Once a second: if you're in the End near a listed spot, mark it visited and turn its waypoint green. */
+    private void onTick(Minecraft mc) {
+        if (++tickCounter < 20) return;
+        tickCounter = 0;
+        if (mc.player == null || mc.level == null || !mc.level.dimension().equals(Level.END)) return;
+        String container = container();
+        List<EndCityFinder.City> fresh = VisitedTracker.check(container, mc.player.getX(), mc.player.getZ());
+        if (fresh.isEmpty()) return;
+
+        String label = VisitedTracker.label();
+        List<EndCityFinder.City> all = VisitedTracker.cities();
+        Set<Long> visited = VisitedTracker.visitedCopy();
+        String err = XaeroLive.add(all, WAYPOINT_Y, WAYPOINT_COLOR, label, visited);
+        if (err != null) {
+            try {
+                XaeroWaypointWriter.write(XaeroWaypointWriter.fileFor(FabricLoader.getInstance().getGameDir(), container),
+                        all, WAYPOINT_Y, WAYPOINT_COLOR, label, visited);
+            } catch (Exception ignored) {
+            }
+        }
+        EndCityFinder.City c = fresh.get(0);
+        mc.player.displayClientMessage(Component.literal("Visited " + label + " at " + c.x() + ", " + c.z()
+                + "  (" + VisitedTracker.visitedCount() + "/" + VisitedTracker.total() + " visited)"), false);
     }
 
     private void register(CommandDispatcher<FabricClientCommandSource> d) {
@@ -70,6 +102,21 @@ public class EndCityWaypointsClient implements ClientModInitializer {
                                 .executes(ctx -> scan(ctx.getSource(),
                                         IntegerArgumentType.getInteger(ctx, "radius"),
                                         IntegerArgumentType.getInteger(ctx, "max"), false)))));
+
+        root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("visited")
+                .executes(ctx -> {
+                    VisitedTracker.ensureLoaded(container());
+                    msg(ctx.getSource(), "Visited " + VisitedTracker.visitedCount() + " of " + VisitedTracker.total()
+                            + " " + VisitedTracker.label() + " spots (visited ones are green on the map).");
+                    return 1;
+                }));
+
+        root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("resetvisited")
+                .executes(ctx -> {
+                    VisitedTracker.reset(container());
+                    msg(ctx.getSource(), "Visited list cleared. Run /endcities scan again to recolour the waypoints.");
+                    return 1;
+                }));
 
         root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("clear")
                 .executes(ctx -> {
@@ -114,7 +161,8 @@ public class EndCityWaypointsClient implements ClientModInitializer {
                 CompletableFuture<Void> done = new CompletableFuture<>();
                 mc.execute(() -> {
                     try {
-                        liveResult[0] = XaeroLive.add(toAdd, WAYPOINT_Y, WAYPOINT_COLOR, label);
+                        VisitedTracker.setScan(container, label, toAdd);
+                        liveResult[0] = XaeroLive.add(toAdd, WAYPOINT_Y, WAYPOINT_COLOR, label, VisitedTracker.visitedCopy());
                     } finally {
                         done.complete(null);
                     }
@@ -122,7 +170,7 @@ public class EndCityWaypointsClient implements ClientModInitializer {
                 done.join();
                 boolean live = liveResult[0] == null;
                 if (!live) {
-                    XaeroWaypointWriter.write(file, use, WAYPOINT_Y, WAYPOINT_COLOR, label); // fallback: file
+                    XaeroWaypointWriter.write(file, use, WAYPOINT_Y, WAYPOINT_COLOR, label, VisitedTracker.visitedCopy()); // fallback: file
                 }
 
                 StringBuilder sb = new StringBuilder();
