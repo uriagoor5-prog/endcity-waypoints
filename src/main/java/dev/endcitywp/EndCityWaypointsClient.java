@@ -1,0 +1,181 @@
+package dev.endcitywp;
+
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.builder.RequiredArgumentBuilder;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.level.storage.LevelResource;
+
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+
+/**
+ * /endcities seed <seed>                 remember the world seed (auto-detected in singleplayer)
+ * /endcities scan [radius] [max]         find End Cities around you and write Xaero waypoints
+ * /endcities clear                       remove the waypoints this mod added
+ */
+public class EndCityWaypointsClient implements ClientModInitializer {
+    private static final int DEFAULT_RADIUS = 50_000;
+    private static final int DEFAULT_MAX = 5_000;
+    private static final int WAYPOINT_Y = 75;
+    private static final int WAYPOINT_COLOR = 5; // Xaero colour index: purple
+
+    @Override
+    public void onInitializeClient() {
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> register(dispatcher));
+    }
+
+    private void register(CommandDispatcher<FabricClientCommandSource> d) {
+        LiteralArgumentBuilder<FabricClientCommandSource> root = LiteralArgumentBuilder.literal("endcities");
+
+        root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("seed")
+                .then(RequiredArgumentBuilder.<FabricClientCommandSource, String>argument("seed", StringArgumentType.greedyString())
+                        .executes(ctx -> {
+                            long seed = parseSeed(StringArgumentType.getString(ctx, "seed"));
+                            saveSeed(container(), seed);
+                            msg(ctx.getSource(), "Seed saved: " + seed + ". Now run /endcities scan");
+                            return 1;
+                        })));
+
+        root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("scan")
+                .executes(ctx -> scan(ctx.getSource(), DEFAULT_RADIUS, DEFAULT_MAX))
+                .then(RequiredArgumentBuilder.<FabricClientCommandSource, Integer>argument("radius", IntegerArgumentType.integer(100, 200_000))
+                        .executes(ctx -> scan(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "radius"), DEFAULT_MAX))
+                        .then(RequiredArgumentBuilder.<FabricClientCommandSource, Integer>argument("max", IntegerArgumentType.integer(1, 100_000))
+                                .executes(ctx -> scan(ctx.getSource(),
+                                        IntegerArgumentType.getInteger(ctx, "radius"),
+                                        IntegerArgumentType.getInteger(ctx, "max"))))));
+
+        root.then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("clear")
+                .executes(ctx -> {
+                    try {
+                        Path f = XaeroWaypointWriter.fileFor(FabricLoader.getInstance().getGameDir(), container());
+                        int n = XaeroWaypointWriter.remove(f);
+                        msg(ctx.getSource(), "Removed " + n + " End City waypoints. Rejoin the world to reload Xaero's waypoints.");
+                    } catch (Exception e) {
+                        msg(ctx.getSource(), "Failed: " + e);
+                    }
+                    return 1;
+                }));
+
+        d.register(root);
+    }
+
+    private int scan(FabricClientCommandSource src, int radius, int max) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) return 0;
+
+        Long seed = resolveSeed();
+        if (seed == null) {
+            msg(src, "No seed known. Run: /endcities seed <seed>");
+            return 0;
+        }
+        double px = mc.player.getX();
+        double pz = mc.player.getZ();
+        String container = container();
+        Path file = XaeroWaypointWriter.fileFor(FabricLoader.getInstance().getGameDir(), container);
+
+        msg(src, "Scanning " + radius + " blocks around you (seed " + seed + ")...");
+        CompletableFuture.runAsync(() -> {
+            try {
+                List<EndCityFinder.City> all = new EndCityFinder(seed).find(px, pz, radius);
+                List<EndCityFinder.City> use = all.size() > max ? all.subList(0, max) : all;
+                XaeroWaypointWriter.write(file, use, WAYPOINT_Y, WAYPOINT_COLOR);
+
+                StringBuilder sb = new StringBuilder();
+                sb.append("Found ").append(all.size()).append(" End Cities, wrote ").append(use.size())
+                        .append(" waypoints (set \"").append(XaeroWaypointWriter.SET_NAME).append("\", End dimension).\n");
+                for (int i = 0; i < Math.min(5, use.size()); i++) {
+                    EndCityFinder.City c = use.get(i);
+                    sb.append("  nearest #").append(i + 1).append(": ").append(c.x()).append(", ").append(c.z())
+                            .append("  (").append((int) c.distance()).append(" blocks)\n");
+                }
+                sb.append("File: ").append(file).append("\nLeave and rejoin the world so Xaero loads them.");
+                mc.execute(() -> msg(src, sb.toString()));
+            } catch (Throwable t) {
+                mc.execute(() -> msg(src, "End City scan failed: " + t));
+            }
+        });
+        return 1;
+    }
+
+    // ---- helpers ---------------------------------------------------------------------------
+
+    private static void msg(FabricClientCommandSource src, String text) {
+        src.sendFeedback(Component.literal(text));
+    }
+
+    private static long parseSeed(String s) {
+        s = s.trim();
+        try {
+            return Long.parseLong(s);
+        } catch (NumberFormatException e) {
+            return s.hashCode(); // vanilla treats non-numeric seeds as String.hashCode()
+        }
+    }
+
+    /** Singleplayer: ask the integrated server. Multiplayer: seed saved earlier via /endcities seed. */
+    private static Long resolveSeed() {
+        Minecraft mc = Minecraft.getInstance();
+        MinecraftServer server = mc.getSingleplayerServer();
+        if (server != null) {
+            return server.overworld().getSeed();
+        }
+        return loadSeed(container());
+    }
+
+    /** Folder name Xaero uses for this world / server under XaeroWaypoints/. */
+    private static String container() {
+        Minecraft mc = Minecraft.getInstance();
+        MinecraftServer server = mc.getSingleplayerServer();
+        if (server != null) {
+            Path root = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+            return root.getFileName().toString();
+        }
+        ServerData sd = mc.getCurrentServer();
+        String ip = sd != null ? sd.ip : "unknown";
+        return "Multiplayer_" + ip.replace(":", "§");
+    }
+
+    private static Path seedFile() {
+        return FabricLoader.getInstance().getConfigDir().resolve("endcitywp-seeds.properties");
+    }
+
+    private static void saveSeed(String container, long seed) {
+        try {
+            Properties p = new Properties();
+            Path f = seedFile();
+            if (Files.exists(f)) try (InputStream in = Files.newInputStream(f)) { p.load(in); }
+            p.setProperty(container, Long.toString(seed));
+            try (OutputStream out = Files.newOutputStream(f)) { p.store(out, "End City Waypoints: seeds per world/server"); }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static Long loadSeed(String container) {
+        try {
+            Path f = seedFile();
+            if (!Files.exists(f)) return null;
+            Properties p = new Properties();
+            try (InputStream in = Files.newInputStream(f)) { p.load(in); }
+            String v = p.getProperty(container);
+            return v == null ? null : Long.parseLong(v);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+}

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "endcitywp",
+  "version": "${version}",
+  "name": "End City Waypoints",
+  "description": "Finds End Cities from the world seed and adds them as Xaero's Minimap/World Map waypoints.",
+  "authors": ["you"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.endcitywp.EndCityWaypointsClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.17.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "recommends": {
+    "xaerominimap": "*",
+    "xaeroworldmap": "*"
+  }
+}
