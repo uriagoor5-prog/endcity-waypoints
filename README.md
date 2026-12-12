@@ -7,3 +7,4 @@ Commands (client side):
 - /endcities scan [radius] [max] default 50000 blocks, nearest 5000
 - /endcities clear
 After scanning, leave and rejoin the world so Xaero loads the new "EndCities" waypoint set (End dimension).
+
