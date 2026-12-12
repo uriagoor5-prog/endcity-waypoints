@@ -76,7 +76,9 @@ public class EndCityWaypointsClient implements ClientModInitializer {
                     try {
                         Path f = XaeroWaypointWriter.fileFor(FabricLoader.getInstance().getGameDir(), container());
                         int n = XaeroWaypointWriter.remove(f);
-                        msg(ctx.getSource(), "Removed " + n + " End City waypoints. Rejoin the world to reload Xaero's waypoints.");
+                        int live = XaeroLive.remove();
+                        msg(ctx.getSource(), live >= 0 ? "Removed the EndCities waypoint set."
+                                : "Removed " + n + " waypoints from the file. Rejoin the world to reload Xaero's waypoints.");
                     } catch (Exception e) {
                         msg(ctx.getSource(), "Failed: " + e);
                     }
@@ -105,7 +107,23 @@ public class EndCityWaypointsClient implements ClientModInitializer {
             try {
                 List<EndCityFinder.City> all = new EndCityFinder(seed).find(px, pz, radius, shipOnly);
                 List<EndCityFinder.City> use = all.size() > max ? all.subList(0, max) : all;
-                XaeroWaypointWriter.write(file, use, WAYPOINT_Y, WAYPOINT_COLOR, shipOnly ? "Elytra Ship" : "End City");
+                String label = shipOnly ? "Elytra Ship" : "End City";
+                final List<EndCityFinder.City> toAdd = use;
+                final String[] liveResult = new String[1];
+                // Xaero's data must be touched on the game thread; wait for it here
+                CompletableFuture<Void> done = new CompletableFuture<>();
+                mc.execute(() -> {
+                    try {
+                        liveResult[0] = XaeroLive.add(toAdd, WAYPOINT_Y, WAYPOINT_COLOR, label);
+                    } finally {
+                        done.complete(null);
+                    }
+                });
+                done.join();
+                boolean live = liveResult[0] == null;
+                if (!live) {
+                    XaeroWaypointWriter.write(file, use, WAYPOINT_Y, WAYPOINT_COLOR, label); // fallback: file
+                }
 
                 StringBuilder sb = new StringBuilder();
                 sb.append("Found ").append(all.size()).append(shipOnly ? " End Cities with an End Ship (elytra), wrote " : " End Cities, wrote ").append(use.size())
@@ -115,7 +133,13 @@ public class EndCityWaypointsClient implements ClientModInitializer {
                     sb.append("  nearest #").append(i + 1).append(": ").append(c.x()).append(", ").append(c.z())
                             .append("  (").append((int) c.distance()).append(" blocks)\n");
                 }
-                sb.append("File: ").append(file).append("\nLeave and rejoin the world so Xaero loads them.");
+                if (live) {
+                    sb.append("Added live to Xaero's Minimap/World Map. Open the waypoint menu, End dimension, set \"")
+                            .append(XaeroWaypointWriter.SET_NAME).append("\".");
+                } else {
+                    sb.append("Couldn't add live (").append(liveResult[0]).append(").\nSaved to file instead: ")
+                            .append(file).append("\nLeave and rejoin the world so Xaero loads them.");
+                }
                 mc.execute(() -> msg(src, sb.toString()));
             } catch (Throwable t) {
                 mc.execute(() -> msg(src, "End City scan failed: " + t));
